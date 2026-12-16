@@ -122,15 +122,24 @@ def main():
             if done % 500 == 0: print(f"  fetched {done}/{len(paid)}", flush=True)
     print(f"details fetched={len(details)}", flush=True)
 
-    # diff + write per-material files
+    # diff + write sharded files: data/m/{md5(id)%300:03d}.json = {material_id: record}
+    # (Cloudflare Pages caps deployments at 20k files; ~28k materials -> 300 shards)
     tamper_events, changed_files, mstats = [], 0, {}
+    shard_cache, dirty = {}, set()
+    def shard_of(mid): return format(int(hashlib.md5(mid.encode()).hexdigest(), 16) % 300, "03d")
+    def get_shard(sk):
+        if sk not in shard_cache:
+            shard_cache[sk] = load_json(os.path.join(DATA, "m", sk + ".json")) or {}
+        return shard_cache[sk]
     for mid, meta in paid.items():
-        fpath = os.path.join(DATA, "m", f"{mid}.json")
-        old = load_json(fpath) or {}
-        old_map = old  # single-record file
+        sk = shard_of(mid)
+        shard = get_shard(sk)
+        old_map = shard.get(mid) or {}
         det, err = details.get(mid, (None, "missing"))
         name = (meta.get("title") or "")[:40]
         if det is None:
+            if old_map.get("deleted_at"):
+                continue  # already marked deleted, don't re-event
             if old_map.get("id"):  # keep old record, count misses
                 keep = dict(old_map)
                 miss = (keep.get("detail_missing") or 0) + 1
@@ -138,9 +147,10 @@ def main():
                 if miss >= 3:
                     tamper_events.append({"at": ts, "material_id": mid, "title": name,
                         "fields": ["__removed__"]})
-                    if dump(fpath, {"id": mid, "deleted_at": ts}): changed_files += 1
-                    continue
-                if dump(fpath, keep): changed_files += 1
+                    shard[mid] = {"id": mid, "deleted_at": ts}
+                else:
+                    shard[mid] = keep
+                dirty.add(sk); changed_files += 1
                 continue
             continue
         rec = norm_record(mid, meta, det)
@@ -157,13 +167,20 @@ def main():
             if o.get("changes"): rec["changes"], rec["tampered"] = o["changes"], True
         else:
             rec["first_seen"] = ts
-            if o is None and old_idx.get("materials", {}).get(mid):
+            if old_idx.get("materials", {}).get(mid):
                 pass  # carried material reappearing is not an event
         rec.pop("detail_missing", None)
-        if dump(fpath, rec): changed_files += 1
+        shard[mid] = rec
+        if not o or o.get("sha") != rec.get("sha") or diff_record(o, rec) \
+           or o.get("price") != rec.get("price") or o.get("time") != rec.get("time") \
+           or o.get("status") != rec.get("status") or o.get("title") != rec.get("title"):
+            dirty.add(sk); changed_files += 1
         mstats[mid] = {"title": name, "price": rec.get("price"), "time": rec.get("time"),
                        "tampered": bool(rec.get("tampered")), "changes": len(rec.get("changes") or []),
-                       "first_seen": rec.get("first_seen") or ts, "monitored": True}
+                       "first_seen": rec.get("first_seen") or ts, "shard": sk, "monitored": True}
+    shards_written = 0
+    for sk in dirty:
+        if dump(os.path.join(DATA, "m", sk + ".json"), shard_cache[sk]): shards_written += 1
 
     tamper_log = ((old_idx.get("tamper_log") or []) + tamper_events)[-2000:]
     idx = {"generated_at": ts,
