@@ -163,7 +163,7 @@ def main():
         if dump(fpath, rec): changed_files += 1
         mstats[mid] = {"title": name, "price": rec.get("price"), "time": rec.get("time"),
                        "tampered": bool(rec.get("tampered")), "changes": len(rec.get("changes") or []),
-                       "monitored": True}
+                       "first_seen": rec.get("first_seen") or ts, "monitored": True}
 
     tamper_log = ((old_idx.get("tamper_log") or []) + tamper_events)[-2000:]
     idx = {"generated_at": ts,
