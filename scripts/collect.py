@@ -35,7 +35,7 @@ def sha(s): return hashlib.sha256((s or "").encode()).hexdigest()[:16]
 def enumerate_materials():
     """All materials, newest-first, until empty page."""
     out, page = [], 1
-    while page <= 30:
+    while page <= 100:
         d = g(f"v1/mate/business_list?page={page}&size=500")
         items = (d.get("data") or {}).get("itemList") or []
         if not items: break
